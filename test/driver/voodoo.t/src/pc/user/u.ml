@@ -1,1 +1,1 @@
-let x = 0
+let x : C.t = 0

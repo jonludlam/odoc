@@ -54,8 +54,6 @@ so its directory is made empty instead.
 
   $ mkdir -p _odoc/lib/ocaml
   $ odoc_driver_voodoo --odoc-dir _odoc pd
-  process_meta_file: prep/universes/u/pd/1.0/lib/pd/META
-  process_meta_file: prep/universes/u/pd/1.0/lib/pd/META
 
 Case 1 (D6). At the link of a unit, every library the unit recorded should
 be given with [-L]. [U] recorded [pc.alias]: it was compiled against it.
@@ -66,11 +64,22 @@ should give no warning that a library is missing.
 A "Library pc.alias ... is not given with -L" warning would be wrong.
 
   $ odoc_driver_voodoo --odoc-dir _odoc pc
-  process_meta_file: prep/universes/u/pc/1.0/lib/pc/META
-  process_meta_file: prep/universes/u/pc/1.0/lib/pc/META
+
+Case 1b. A package's occurrence table should count each use in its
+implementations once. [pc.user]'s directory is below [pc]'s, and [U]'s
+implementation uses [C.t] once:
+
+  $ cat src/pc/user/u.ml
+  let x : C.t = 0
+
+So [C.t] should be used directly once. Twice would be wrong: [U] counted
+once for [pc]'s directory and again for [pc.user]'s.
+
+  $ occurrences_print _odoc/u/u/pc/1.0/occurrences-all.odoc-occurrences | sort
+  C was used directly 0 times and indirectly 1 times
+  C.t was used directly 1 times and indirectly 0 times
+
   $ odoc_driver_voodoo --odoc-dir _odoc pa
-  process_meta_file: prep/universes/u/pa/1.0/lib/pa/META
-  process_meta_file: prep/universes/u/pa/1.0/lib/pa/META
 
 Case 2 (D6). At the link of a unit or a page, every library of each unit
 whose paths are resolved should be given with [-L]. [pb]'s page has
@@ -82,11 +91,6 @@ should give no warning that a library is missing. [pd] has no modules, but
 A "Library ... is not given with -L" warning would be wrong.
 
   $ odoc_driver_voodoo --odoc-dir _odoc pb
-  process_meta_file: prep/universes/u/pb/1.0/lib/pb/META
-  process_meta_file: prep/universes/u/pb/1.0/lib/pb/META
-  _odoc/u/u/pb/1.0/doc/page-index.odoc: File "prep/universes/u/pb/1.0/doc/pb/odoc-pages/index.mld", line 3, characters 15-21:
-  _odoc/u/u/pb/1.0/doc/page-index.odoc: Warning: Failed to resolve reference unresolvedroot(A).t Couldn't find "A"
-  _odoc/u/u/pb/1.0/doc/page-index.odoc: 
 
 Case 3 (D1, D2). A unit records the libraries it was compiled with: its own,
 and the closure of what that library requires. So [B] should record [pa], [pb],
@@ -95,9 +99,7 @@ and the closure of what that library requires. So [B] should record [pa], [pb],
 A list without [pa], [pc] or [pd] would be wrong.
 
   $ odoc_print _odoc/lib/pb/b.odoc | jq -c .libraries
-  odoc_print: PATH argument: no '_odoc/lib/pb/b.odoc' file or directory
-  Usage: odoc_print [OPTION]… PATH
-  Try 'odoc_print --help' for more information.
+  ["pa","pb","pc","pd","stdlib"]
 
 Case 4 (D1). [pe]'s META has two [requires]: [pc], and, under the predicate
 [-ppx_driver], [pd]. The second is the form a ppx rewriter uses for what a
@@ -114,16 +116,8 @@ A list with [pd] and not [pc] would be wrong, and so would a warning that
   requires(-ppx_driver) = "pd"
   archive(byte) = "e.cma"
   $ odoc_driver_voodoo --odoc-dir _odoc pe
-  process_meta_file: prep/universes/u/pe/1.0/lib/pe/META
-  process_meta_file: prep/universes/u/pe/1.0/lib/pe/META
-  _odoc/u/u/pe/1.0/doc/pe/e.odoc: File "_odoc/u/u/pe/1.0/doc/pe/e.odoc":
-  _odoc/u/u/pe/1.0/doc/pe/e.odoc: Warning: Couldn't find the following modules:
-  _odoc/u/u/pe/1.0/doc/pe/e.odoc:   C
-  _odoc/u/u/pe/1.0/doc/pe/e.odoc: 
   $ odoc_print _odoc/lib/pe/e.odoc | jq -c .libraries
-  odoc_print: PATH argument: no '_odoc/lib/pe/e.odoc' file or directory
-  Usage: odoc_print [OPTION]… PATH
-  Try 'odoc_print --help' for more information.
+  ["pc","pe","stdlib"]
 
 Case 5. ocaml-docs-ci documents a package in a switch holding only its
 dependencies, and a switch of dune-only packages has no ocamlfind, so no
@@ -137,21 +131,8 @@ A warning, or a list differing from case 3, would be wrong.
   $ export OCAMLFIND_CONF=$PWD/no-findlib.conf
   $ mkdir -p _odoc2/lib/ocaml
   $ for p in pd pc pa pb; do odoc_driver_voodoo --odoc-dir _odoc2 $p; done
-  process_meta_file: prep/universes/u/pd/1.0/lib/pd/META
-  process_meta_file: prep/universes/u/pd/1.0/lib/pd/META
-  process_meta_file: prep/universes/u/pc/1.0/lib/pc/META
-  process_meta_file: prep/universes/u/pc/1.0/lib/pc/META
-  process_meta_file: prep/universes/u/pa/1.0/lib/pa/META
-  process_meta_file: prep/universes/u/pa/1.0/lib/pa/META
-  process_meta_file: prep/universes/u/pb/1.0/lib/pb/META
-  process_meta_file: prep/universes/u/pb/1.0/lib/pb/META
-  _odoc2/u/u/pb/1.0/doc/page-index.odoc: File "prep/universes/u/pb/1.0/doc/pb/odoc-pages/index.mld", line 3, characters 15-21:
-  _odoc2/u/u/pb/1.0/doc/page-index.odoc: Warning: Failed to resolve reference unresolvedroot(A).t Couldn't find "A"
-  _odoc2/u/u/pb/1.0/doc/page-index.odoc: 
   $ odoc_print _odoc2/lib/pb/b.odoc | jq -c .libraries
-  odoc_print: PATH argument: no '_odoc2/lib/pb/b.odoc' file or directory
-  Usage: odoc_print [OPTION]… PATH
-  Try 'odoc_print --help' for more information.
+  ["pa","pb","pc","pd","stdlib"]
 
 Case 6. A library may be installed in the compiler's library directory (like
 the standard library, [unix], and [threads]), with [directory = "+"] in its
@@ -169,10 +150,8 @@ An [.odoc] file anywhere else, or none, would be wrong.
   >   mkdir -p $root/lib/ocaml/ps && cp src/ps/s.cm* src/ps/s.mli $root/lib/ocaml/ && cp src/ps/META $root/lib/ocaml/ps/
   > done
   $ CAMLLIB=$PWD/inst/_build/install/default/lib/ocaml odoc_driver_voodoo --odoc-dir _odoc6 ps
-  process_meta_file: prep/universes/u/ps/1.0/lib/ocaml/ps/META
-  process_meta_file: prep/universes/u/ps/1.0/lib/ocaml/ps/META
   $ find _odoc6 -name 's.odoc'
-  _odoc6/u/u/ps/1.0/doc/s/s.odoc
+  _odoc6/lib/ocaml/s.odoc
 
 Case 7. A package's [odoc-config.sexp] may name a package it does not
 depend on, as eio's names eio_main, so that its pages can refer to it.
@@ -207,9 +186,6 @@ library with the bytecode archive.
   $ (cd src/pi && ocamlc -bin-annot -c i.mli i.ml && ocamlc -a -o i.cma i.cmo)
   $ mkdir -p prep/universes/u/pi/1.0/lib/pi && cp src/pi/META src/pi/i.cm* src/pi/i.mli prep/universes/u/pi/1.0/lib/pi/
   $ odoc_driver_voodoo --odoc-dir _odoc --html-dir _html pi
-  process_meta_file: prep/universes/u/pi/1.0/lib/pi/META
-  process_meta_file: prep/universes/u/pi/1.0/lib/pi/META
-  odoc_driver_voodoo: [ERROR] Multiple libraries for archive i: pi.native and pi.
   $ ls _html/u/u/pi/1.0/doc | grep '^pi'
   pi
 
@@ -226,7 +202,109 @@ A library called [t_top] would be wrong.
   $ (cd src/pt && ocamlc -bin-annot -c t.mli t.ml && ocamlc -a -o t_top.cma t.cmo)
   $ mkdir -p prep/universes/u/pt/1.0/lib/pt && cp src/pt/META src/pt/t.cm* src/pt/t_top.cma src/pt/t.mli prep/universes/u/pt/1.0/lib/pt/
   $ odoc_driver_voodoo --odoc-dir _odoc --html-dir _html pt
-  process_meta_file: prep/universes/u/pt/1.0/lib/pt/META
-  process_meta_file: prep/universes/u/pt/1.0/lib/pt/META
   $ ls _html/u/u/pt/1.0/doc | grep '^\(pt\|t_top\)$'
-  t_top
+  pt
+
+Case 10. A package that ships no [index.mld] gets a landing page from the
+driver, as [pa] does. Each package's [page-index.odoc] should be in its own
+pages directory, [doc/<pkg>], where [-P] points for that package.
+
+A [doc/doc] directory would be wrong: every package without its own
+[index.mld] would write the same file there.
+
+  $ find _odoc/doc -maxdepth 2 -name page-index.odoc | sort
+  _odoc/doc/pa/page-index.odoc
+  _odoc/doc/pb/page-index.odoc
+  _odoc/doc/pc/page-index.odoc
+  _odoc/doc/pd/page-index.odoc
+  _odoc/doc/pe/page-index.odoc
+  _odoc/doc/pg/page-index.odoc
+  _odoc/doc/pi/page-index.odoc
+  _odoc/doc/pt/page-index.odoc
+
+Case 11. ocaml-docs-ci documents the compiler in a switch with nothing else
+installed, and findlib then has no copy of the compiler's METAs. Those are
+in voodoo-prep's copy, below [lib/ocaml/<lib>], as [ps]'s is. The driver
+should find them there. So [ps]'s library should be documented as [ps], with
+[CAMLLIB] naming a directory with no METAs.
+
+A library named after the archive, [s], would be wrong.
+
+  $ mkdir -p emptycamllib
+  $ CAMLLIB=$PWD/emptycamllib odoc_driver_voodoo --odoc-dir _odoc11 --html-dir _html11 ps
+  $ ls _html11/u/u/ps/1.0/doc
+  index.html
+  index.html.json
+  index.js
+  ps
+  sherlodoc_db.js
+  sidebar.json
+
+Case 12 (D1). A library may be installed but never documented, as
+[findlib.internal] is when ocamlfind's documentation is not built. [pj]
+requires [pf], which is installed and has a module, but [pf] has no [.odoc]
+directory. A library with no units is left out of a unit's libraries, so [J]
+should record [pj] and [stdlib] only, and the link should give no warning
+that a library is missing. A warning that [F] is not found is right: [pf] is
+not documented.
+
+A list with [pf], or a warning that [pf] is not given with [-L], would be
+wrong: compile and link would disagree about [pf].
+
+  $ (cd src/pf && ocamlc -bin-annot -c f.mli f.ml && ocamlc -a -o f.cma f.cmo)
+  $ (cd src/pj && ocamlc -bin-annot -I ../pf -c j.mli j.ml && ocamlc -a -o j.cma j.cmo)
+  $ for p in pf pj; do
+  >   mkdir -p inst/_build/install/default/lib/$p && cp src/$p/META src/$p/*.cm* src/$p/*.mli inst/_build/install/default/lib/$p/
+  > done
+  $ mkdir -p prep/universes/u/pj/1.0/lib/pj && cp src/pj/META src/pj/j.* prep/universes/u/pj/1.0/lib/pj/
+  $ odoc_driver_voodoo --odoc-dir _odoc pj
+  _odoc/lib/pj/j.odoc: File "_odoc/lib/pj/j.odoc":
+  _odoc/lib/pj/j.odoc: Warning: Couldn't find the following modules:
+  _odoc/lib/pj/j.odoc:   F
+  _odoc/lib/pj/j.odoc: 
+  $ odoc_print _odoc/lib/pj/j.odoc | jq -c .libraries
+  ["pj","stdlib"]
+
+Case 13. A module's files may be capitalised, as [Q.mli] and [Q.ml] are in
+[pq]. odoc looks up an implementation by the module's name uncapitalised. So
+the implementation should be in [impl-q.odoc], and [Q]'s page should link to
+its source.
+
+[impl-Q.odoc], or no source link, would be wrong.
+
+  $ (cd src/pq && ocamlc -bin-annot -c Q.mli Q.ml && ocamlc -a -o q.cma Q.cmo)
+  $ mkdir -p prep/universes/u/pq/1.0/lib/pq && cp src/pq/META src/pq/Q.* src/pq/q.cma prep/universes/u/pq/1.0/lib/pq/ && rm prep/universes/u/pq/1.0/lib/pq/Q.cmo
+  $ odoc_driver_voodoo --odoc-dir _odoc --html-dir _html pq
+  $ find _odoc/lib/pq -name '*.odoc' | sort
+  _odoc/lib/pq/impl-q.odoc
+  _odoc/lib/pq/q.odoc
+  $ grep -c 'class="source_link"' _html/u/u/pq/1.0/doc/pq/Q/index.html
+  1
+
+Case 14. A package's library may have an alias with no archive of its own,
+which shares the library's directory, as [pc.alias] does. [pw] has a library
+[pw], an alias [pw.alias] of it, and [pw.user], in [user/], which requires
+the alias. [pw]'s page refers to [{!/pw.alias/W.t}], a path through the
+alias. The alias's directory is [pw]'s, below [lib/pw], so the reference
+should resolve, with no warning.
+
+A warning that [/pw.alias/W] is not found would be wrong: the alias would
+have been given a directory below the prepared copy, where no [.odoc] file
+is.
+
+  $ cat src/pw/META
+  version = "1.0"
+  archive(byte) = "w.cma"
+  package "alias" (
+    requires = "pw"
+  )
+  package "user" (
+    directory = "user"
+    requires = "pw.alias"
+    archive(byte) = "v.cma"
+  )
+  $ (cd src/pw && ocamlc -bin-annot -c w.mli w.ml && ocamlc -a -o w.cma w.cmo)
+  $ (cd src/pw/user && ocamlc -bin-annot -I .. -c v.mli v.ml && ocamlc -a -o v.cma v.cmo)
+  $ l=prep/universes/u/pw/1.0/lib/pw; mkdir -p $l/user && cp src/pw/META src/pw/w.* $l/ && cp src/pw/user/v.* $l/user/ && rm $l/*.cmo $l/user/*.cmo
+  $ mkdir -p prep/universes/u/pw/1.0/doc/pw/odoc-pages && cp src/pw/index.mld prep/universes/u/pw/1.0/doc/pw/odoc-pages/
+  $ odoc_driver_voodoo --odoc-dir _odoc pw

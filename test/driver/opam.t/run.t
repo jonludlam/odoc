@@ -34,7 +34,7 @@ package a library belongs to.
   $ install () {
   >   p=$1; l=sw/lib/$p; d=sw/doc/$p
   >   mkdir -p $l $d/odoc-pages sw/.opam-switch/packages/$p.1.0 sw/.opam-switch/install
-  >   cp src/$p/META $l/ && cp src/$p/*.cm* src/$p/*.mli $l/ 2>/dev/null
+  >   [ -f src/$p/META ] && cp src/$p/META $l/ && cp src/$p/*.cm* src/$p/*.mli $l/ 2>/dev/null
   >   cp src/$p/opam sw/.opam-switch/packages/$p.1.0/opam
   >   [ -f src/$p/index.mld ] && cp src/$p/index.mld $d/odoc-pages/
   >   [ -f src/$p/odoc-config.sexp ] && cp src/$p/odoc-config.sexp $d/
@@ -43,7 +43,7 @@ package a library belongs to.
   >      find lib/$p doc/$p -type f | sed 's/.*/  "&" {"F:S0T0."}/')
   >     echo ']'; } > sw/.opam-switch/install/$p.changes
   > }
-  $ for p in pc pa pb pm pu; do install $p; done
+  $ for p in pc pa pb pm pu pg; do install $p; done
 The switch is the one opam's environment selects, as [opam env] sets it.
 
   $ export FAKE_PREFIX=$PWD/sw OPAM_SWITCH_PREFIX=$PWD/sw PATH=$PWD/bin:$PATH
@@ -68,23 +68,18 @@ be given the libraries its units recorded (D6).
 A warning, or a package missing from the list, would be wrong.
 
   $ odoc_driver --odoc-dir _odoc --html-dir _html pb 2>&1 | grep -v '^\(Deciding\|Performing\|Starting\|Documentation\)' || true
-  odoc_driver: internal error, uncaught exception:
-               Failure("Config file not found - neither $TESTCASE_ROOT/no-findlib.conf nor the directory $TESTCASE_ROOT/no-findlib.conf.d")
-               
   $ ls -d _html/p*
-  ls: _html/p*: No such file or directory
-  [1]
+  _html/pa
+  _html/pb
+  _html/pc
   $ grep -o 'href="[^"]*A[^"]*"' _html/pc/index.html
-  grep: _html/pc/index.html: No such file or directory
-  [2]
+  href="../pa/pa/A/index.html#type-t"
 
 Case 2 (D1, D2). [B] should record its own library and the closure of what
 it requires: [pa], [pb], [pc] and [stdlib].
 
   $ odoc_print _odoc/lib/pb/b.odoc | jq -c .libraries
-  odoc_print: PATH argument: no '_odoc/lib/pb/b.odoc' file or directory
-  Usage: odoc_print [OPTION]… PATH
-  Try 'odoc_print --help' for more information.
+  ["pa","pb","pc","stdlib"]
 
 Case 3. Documenting [pc] alone should document [pa] too: [pc]'s opam file
 names it in [x-extra-doc-deps], so ocaml-docs-ci installs it for [pc]'s
@@ -94,14 +89,11 @@ documentation, after [pc] is compiled and before [pc] is linked. So
 A warning that [A] is not found, or no [pa] in the list, would be wrong.
 
   $ odoc_driver --odoc-dir _odoc3 --html-dir _html3 pc 2>&1 | grep -v '^\(Deciding\|Performing\|Starting\|Documentation\)' || true
-  odoc_driver: internal error, uncaught exception:
-               Failure("Config file not found - neither $TESTCASE_ROOT/no-findlib.conf nor the directory $TESTCASE_ROOT/no-findlib.conf.d")
-               
   $ ls -d _html3/p*
-  ls: _html3/p*: No such file or directory
-  [1]
+  _html3/pa
+  _html3/pc
   $ grep -o 'href="[^"]*A[^"]*"' _html3/pc/index.html || true
-  grep: _html3/pc/index.html: No such file or directory
+  href="../pa/pa/A/index.html#type-t"
 
 Case 4. A package's [odoc-config.sexp] may name a package that its opam
 file lists neither as a dependency nor as a doc dep. ocaml-docs-ci does not
@@ -116,6 +108,26 @@ No warning would be wrong.
   $ odoc_driver --odoc-dir _odoc5 --html-dir _html5 pa 2>&1 | grep -i 'pz'
   [1]
 
+Case 4b. A package's [odoc-config.sexp] may name a package that its opam
+file depends on, but whose libraries none of its own libraries require.
+[pg] has no library, and a page with the reference [{!A.t}]; its config
+names [pa], and its opam file depends on [pa]. So documenting [pg] should
+link it after [pa] is compiled, and [{!A.t}] should resolve.
+
+A warning that [A] is not found, or no link to [pa]'s [A], would be wrong.
+
+  $ cat src/pg/opam src/pg/odoc-config.sexp src/pg/index.mld
+  opam-version: "2.0"
+  depends: [ "pa" ]
+  (packages pa)
+  {0 pg}
+  
+  See {!A.t}.
+  $ mkdir -p _odoc4b$(ocamlc -where)
+  $ odoc_driver --odoc-dir _odoc4b --html-dir _html4b pg 2>&1 | grep -v '^\(Deciding\|Performing\|Starting\|Documentation\)' || true
+  $ grep -o 'href="[^"]*A[^"]*"' _html4b/pg/index.html || true
+  href="../pa/pa/A/index.html#type-t"
+
 Case 5. A library may have no modules, as the compatibility libraries
 [seq] and [bytes] have none. [pm] is such a package: it installs a META and
 nothing else. Voodoo mode writes a page for the library, which says it has
@@ -125,12 +137,12 @@ No [pm] directory under the package directory would be wrong.
 
   $ mkdir -p _odoc6$(ocamlc -where)
   $ odoc_driver --odoc-dir _odoc6 --html-dir _html6 pm 2>&1 | grep -v '^\(Deciding\|Performing\|Starting\|Documentation\)' || true
-  odoc_driver: internal error, uncaught exception:
-               Failure("Config file not found - neither $TESTCASE_ROOT/no-findlib.conf nor the directory $TESTCASE_ROOT/no-findlib.conf.d")
-               
   $ ls _html6/pm
-  ls: _html6/pm: No such file or directory
-  [1]
+  index.html
+  pm
+  sherlodoc_db.js
+  sidebar.json
+  status.json
 
 Case 6. A directory may hold an archive that no library of its META
 declares, as the compiler's [ocamldoc] directory holds [odoc_info.cma].
@@ -142,12 +154,9 @@ No [u] directory, or [U] missing from it, would be wrong.
 
   $ mkdir -p _odoc7$(ocamlc -where)
   $ odoc_driver --odoc-dir _odoc7 --html-dir _html7 pu 2>&1 | grep -v '^\(Deciding\|Performing\|Starting\|Documentation\)' || true
-  odoc_driver: internal error, uncaught exception:
-               Failure("Config file not found - neither $TESTCASE_ROOT/no-findlib.conf nor the directory $TESTCASE_ROOT/no-findlib.conf.d")
-               
   $ ls _html7/pu/u 2>&1
-  ls: _html7/pu/u: No such file or directory
-  [1]
+  U
+  index.html
 
 Case 7. The switch documented should be the one the environment selects,
 as under [opam exec --switch], even when opam's default switch is another
@@ -181,7 +190,47 @@ package directory, would be wrong.
   $ printf 'path="%s:%s"\ndestdir="%s"\n' $PWD/sw/lib $(ocamlc -where) $PWD/sw/lib > sw/etc/findlib.conf
   $ (unset OCAMLFIND_CONF; odoc_driver -v --odoc-dir _odoc9 --html-dir _html9 pc 2>&1) | grep 'by hand' || true
   $ ls -d _html9/p*
+  _html9/pa
   _html9/pc
   $ ls _html9/pc/pc
   ls: _html9/pc/pc: No such file or directory
   [1]
+
+Case 9. With [--remap], only the packages asked for are rendered. Links into
+the others point at ocaml.org, so the driver should write nothing of theirs
+but its [status.json]: no index, sidebar or search database. Documenting
+[pb] with [--remap] should render [pb] only.
+
+An index, sidebar or search database below [pa] or [pc] would be wrong.
+
+  $ mkdir -p _odoc10$(ocamlc -where)
+  $ odoc_driver --remap --odoc-dir _odoc10 --html-dir _html10 pb 2>&1 | grep -v '^\(Deciding\|Performing\|Starting\|Documentation\)' || true
+  $ ls _html10/pa _html10/pb _html10/pc
+  _html10/pa:
+  status.json
+  
+  _html10/pb:
+  index.html
+  pb
+  sherlodoc_db.js
+  sidebar.json
+  status.json
+  
+  _html10/pc:
+  status.json
+
+Case 10. A package may install files into another package's directory: [pv]
+puts [v.cmi] in [pc]'s. The driver then finds [pc]'s library among [pv]'s
+too, and warns that both provide it. [pc] should still be built once, by
+[pc], so documenting both should compile [C] once.
+
+[C] compiled twice would be wrong: the two packages would write the same
+files at the same time.
+
+  $ (cd src/pv && ocamlc -bin-annot -c v.mli v.ml)
+  $ mkdir -p sw/.opam-switch/packages/pv.1.0 && cp src/pv/opam sw/.opam-switch/packages/pv.1.0/opam
+  $ cp src/pv/v.cmi src/pv/v.cmti src/pv/v.mli sw/lib/pc/
+  $ printf 'opam-version: "2.0"\nadded: [\n  "lib/pc/v.cmi" {"F:S0T0."}\n  "lib/pc/v.cmti" {"F:S0T0."}\n  "lib/pc/v.mli" {"F:S0T0."}\n]\n' > sw/.opam-switch/install/pv.changes
+  $ mkdir -p _odoc11$(ocamlc -where)
+  $ odoc_driver -v --odoc-dir _odoc11 --html-dir _html11 pc pv 2>&1 | grep -c 'Executing: .*odoc compile .*/c\.cmti'
+  1
