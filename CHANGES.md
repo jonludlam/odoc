@@ -38,6 +38,21 @@
   libraries a unit was built against (@jonludlam, #1516)
 - A `@canonical` tag can name the library of its root, as in
   `@canonical /lib/Name.X` (@jonludlam, #1516)
+- odoc-driver: document a package's doc deps (`{with-doc & post}` dependencies
+  and `x-extra-doc-deps`, as ocaml.org does) and the packages that provide the
+  optional dependencies its libraries use. A package is compiled before its
+  doc deps and linked after them (@jonludlam, #XXXX)
+- odoc-driver: lay out `.odoc` files as the switch lays out libraries, so
+  libraries that share a directory in the switch share one in the output
+  (@jonludlam, #XXXX)
+- odoc-driver: pass `-L` to `odoc compile` as well as `odoc link`
+  (@jonludlam, #XXXX)
+- odoc-driver: work in a switch that has no `findlib.conf` (@jonludlam, #XXXX)
+- odoc-driver: warn when `odoc-config.sexp` references a package or library
+  not listed in the opam file's dependencies or doc deps (@jonludlam, #XXXX)
+- odoc-driver: remove `odoc_driver_monorepo` (@jonludlam, #XXXX)
+- Document the odoc 3 reference scope and driving model in `driver.mld`,
+  `odoc_for_authors.mld`, and `doc/driver/internals.mld` (@jonludlam, #XXXX)
 
 ### Performance
 - Memoize doc-comment parsing and skip doc rebuilding during link when nothing needs resolution (@jonludlam, #1480)
@@ -46,6 +61,9 @@
 - Cache Shape_reduce functor instantiation per environment during source resolution (@jonludlam, #1487)
 
 ### Fixed
+- odoc-driver: document the switch selected by `OPAM_SWITCH_PREFIX` (e.g. under
+  `opam exec --switch`) instead of opam's default switch, and load that switch's
+  `findlib.conf` instead of the build switch's (@jonludlam, #XXXX)
 - `odoc compile` and `odoc link` look up a unit that an identifier names by
   that identifier. They look it up by name only if no single file holds it.
   This removes repeated "Ambiguous lookup" warnings (@jonludlam, #1511)
