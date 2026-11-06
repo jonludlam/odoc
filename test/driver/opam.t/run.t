@@ -99,14 +99,18 @@ Case 4. A package's [odoc-config.sexp] may name a package that its opam
 file lists neither as a dependency nor as a doc dep. ocaml-docs-ci does not
 install that package for its documentation, and the driver does not wait
 for it, so references into it may resolve in one build and not in another.
-[pa]'s config names [pz]. Documenting [pa] should warn about it.
+The same holds for a package whose library the config names. [pa]'s
+config names the package [pz] and the library [pu], of the package [pu].
+Documenting [pa] should warn about both.
 
-No warning would be wrong.
+No warning, or a warning for one only, would be wrong.
 
   $ cat src/pa/odoc-config.sexp
   (packages pz)
-  $ odoc_driver --odoc-dir _odoc5 --html-dir _html5 pa 2>&1 | grep -i 'pz'
-  [1]
+  (libraries pu)
+  $ odoc_driver --odoc-dir _odoc5 --html-dir _html5 pa 2>&1 | grep -i 'odoc-config'
+  odoc_driver: [WARNING] Package pa's odoc-config.sexp names pz, which is neither among its opam dependencies, direct or not, nor in its x-extra-doc-deps
+  odoc_driver: [WARNING] Package pa's odoc-config.sexp names library pu, of pu, which is neither among its opam dependencies, direct or not, nor in its x-extra-doc-deps
 
 Case 4b. A package's [odoc-config.sexp] may name a package that its opam
 file depends on, but whose libraries none of its own libraries require.

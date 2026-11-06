@@ -492,6 +492,39 @@ let of_packages ~installed ~packages_dir packages =
         in
         let mlds, assets, _ = mk_mlds files.docs in
         let doc_deps = Opam.doc_deps pkg in
+        (* odoc-config.sexp defines the reference scope, while the opam file
+           determines what gets installed and built before linking. A package
+           listed in the config (directly or via one of its libraries) will not
+           be installed by ocaml-docs-ci or waited for by the driver unless the
+           opam file declares it. Only checked for explicitly requested
+           packages, matching warning reporting. *)
+        (if List.mem pkg.name packages then
+           let named =
+             List.map (fun p -> (p, p)) config.deps.packages
+             @ List.filter_map
+                 (fun l ->
+                   Option.map
+                     (fun p -> (Printf.sprintf "library %s, of %s" l p, p))
+                     (Installed.package installed l))
+                 config.deps.libraries
+           in
+           if named <> [] then
+             let deps =
+               List.map
+                 (fun (p : Opam.package) -> p.name)
+                 (Opam.deps [ pkg.name ])
+             in
+             List.iter
+               (fun (what, p) ->
+                 if not (List.mem p doc_deps || List.mem p deps || p = pkg.name)
+                 then
+                   Logs.warn (fun m ->
+                       m
+                         "Package %s's odoc-config.sexp names %s, which is \
+                          neither among its opam dependencies, direct or not, \
+                          nor in its x-extra-doc-deps"
+                         pkg.name what))
+               named);
         {
           name = pkg.name;
           version = pkg.version;
