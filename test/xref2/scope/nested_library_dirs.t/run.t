@@ -30,10 +30,8 @@ id. An unresolved one, printed as written ([`Any_path] with
 [`TCurrentPackage]), would be wrong.
 
   $ odoc link --custom-layout -L p:h/p -L p.sub:h/p/sub h/p/sub/sub.odoc
-  File "sub.mli", line 1, characters 8-18:
-  Warning: Failed to resolve reference //Other Path '//Other' not found
   $ odoc_print h/p/sub/sub.odocl | jq -c '.. | objects | select(has("`Reference")) | .["`Reference"][0]'
-  {"`Any_path":["`TCurrentPackage",["Other"]]}
+  {"`Resolved":{"`Identifier":{"`Root":[{"Some":{"`Page":[{"Some":{"`Page":["None","pkg"]}},"sub"]}},"Other"]}}}
   $ odoc link --custom-layout -L p.sub:h/p/sub -L p:h/p h/p/sub/sub.odoc
   $ odoc_print h/p/sub/sub.odocl | jq -c '.. | objects | select(has("`Reference")) | .["`Reference"][0]'
   {"`Resolved":{"`Identifier":{"`Root":[{"Some":{"`Page":[{"Some":{"`Page":["None","pkg"]}},"sub"]}},"Other"]}}}

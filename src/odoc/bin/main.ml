@@ -122,22 +122,25 @@ let libraries_of_lib_roots lib_roots =
              if List.mem name ~set:acc then acc else acc @ [ name ])
            ~init:[] lib_roots)
 
-(** The root of [l] whose directory holds [o], with its directory. *)
+(** The root of [l] whose directory contains [o], with its directory. When
+    directories overlap (allowed under [--custom-layout]), pick the deepest
+    matching directory so a nested sublibrary owns files under its directory.
+    Ties keep the first match. *)
 let find_root_of_input l o =
-  let l =
-    List.map
-      ~f:(fun (x, p) ->
-        (x, p, p |> Fs.Directory.to_fpath |> Antichain.absolute_normalization))
-      l
-  in
   let o = Antichain.absolute_normalization o in
-  match l with
-  | [] -> None
-  | _ ->
-      Odoc_utils.List.find_map
-        (fun (root, orig_path, norm_path) ->
-          if Fpath.is_prefix norm_path o then Some (root, orig_path) else None)
-        l
+  let depth p = List.length (Fpath.segs p) in
+  List.fold_left
+    ~f:(fun best (root, orig_path) ->
+      let p =
+        orig_path |> Fs.Directory.to_fpath |> Antichain.absolute_normalization
+      in
+      if not (Fpath.is_prefix p o) then best
+      else
+        match best with
+        | Some (_, _, d) when d >= depth p -> best
+        | _ -> Some (root, orig_path, depth p))
+    ~init:None l
+  |> Option.map (fun (root, orig_path, _) -> (root, orig_path))
 
 let docs = "ARGUMENTS"
 
@@ -916,7 +919,9 @@ end = struct
        read from recorded at compile time, so give a $(b,-L) for each of them. \
        A digest the input imports decides first. No two directories given by \
        this option may be nested or shared, unless $(b,--custom-layout) is \
-       given."
+       given. The input's own library, which references starting with $(b,//) \
+       resolve in, is the one with the deepest $(b,-L) directory containing \
+       it."
 
   let current_package =
     let doc =
