@@ -191,7 +191,7 @@ let cmd =
     "Documents packages present in your opam switch. This mode will select all \
      opam packages that are dependencies of the selected packages."
   in
-  let info = Cmd.info "odoc_driver" ~doc in
+  let info = Cmd.info "odoc_driver" ~version:"%%VERSION%%" ~doc in
   Cmd.v info cmd_term
 
 let _ = exit (Cmd.eval cmd)
