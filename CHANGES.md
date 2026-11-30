@@ -27,6 +27,8 @@
   computed from `--parent-id` and `--output-dir` (matching `odoc compile`);
   the file name must start with `page-` or `asset-`, and pages are named
   after the output file (@jonludlam, #1462)
+- `odoc count-occurrences`: add `--file-list` to pass a file listing `.odocl`
+  files to count in addition to directory arguments (@jonludlam, #1537)
 - `{!modules: ...}` lists accept path references such as
   `{!modules: /lib/Module}` (@jonludlam, #1503)
 - Support for strikethrough text (@Leonidas-from-XIV, #1515)
