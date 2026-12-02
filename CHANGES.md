@@ -19,11 +19,40 @@
 - Allow to break link into multiple lines (@Tim-ats-d, #1439)
 - Support for atomic annotation (@ElectreAAS, #1496)
 - Support for OxCaml parameterized libraries (@art-w, #1464)
+- `odoc compile` and `odoc compile-impl`: `-o` takes precedence over the path
+  computed from `--parent-id` and `--output-dir`, and `--output-dir` is then
+  not required. `compile-impl` gains `-o`, whose file name must be
+  `impl-<module>.odoc` (@jonludlam, #1462)
+- `odoc-md` and `odoc compile-asset`: add `-o` to override the output path
+  computed from `--parent-id` and `--output-dir` (matching `odoc compile`);
+  the file name must start with `page-` or `asset-`, and pages are named
+  after the output file (@jonludlam, #1462)
+- `odoc count-occurrences`: add `--file-list` to pass a file listing `.odocl`
+  files to count in addition to directory arguments (@jonludlam, #1537)
 - `{!modules: ...}` lists accept path references such as
   `{!modules: /lib/Module}` (@jonludlam, #1503)
 - Support for strikethrough text (@Leonidas-from-XIV, #1515)
 - Improve source locations (@lukemaurer, @avsm, #1527)
 - Support for OxCaml 5.4.0-ox9 (@avsm, #1526)
+- `odoc compile` and `odoc compile-impl` take `-L lib:dir` to record the
+  libraries a unit was built against (@jonludlam, #1516)
+- A `@canonical` tag can name the library of its root, as in
+  `@canonical /lib/Name.X` (@jonludlam, #1516)
+- odoc-driver: document a package's doc deps (`{with-doc & post}` dependencies
+  and `x-extra-doc-deps`, as ocaml.org does) and the packages that provide the
+  optional dependencies its libraries use. A package is compiled before its
+  doc deps and linked after them (@jonludlam, #XXXX)
+- odoc-driver: lay out `.odoc` files as the switch lays out libraries, so
+  libraries that share a directory in the switch share one in the output
+  (@jonludlam, #XXXX)
+- odoc-driver: pass `-L` to `odoc compile` as well as `odoc link`
+  (@jonludlam, #XXXX)
+- odoc-driver: work in a switch that has no `findlib.conf` (@jonludlam, #XXXX)
+- odoc-driver: warn when `odoc-config.sexp` references a package or library
+  not listed in the opam file's dependencies or doc deps (@jonludlam, #XXXX)
+- odoc-driver: remove `odoc_driver_monorepo` (@jonludlam, #XXXX)
+- Document the odoc 3 reference scope and driving model in `driver.mld`,
+  `odoc_for_authors.mld`, and `doc/driver/internals.mld` (@jonludlam, #XXXX)
 
 ### Performance
 - Memoize doc-comment parsing and skip doc rebuilding during link when nothing needs resolution (@jonludlam, #1480)
@@ -32,11 +61,17 @@
 - Cache Shape_reduce functor instantiation per environment during source resolution (@jonludlam, #1487)
 
 ### Fixed
+- odoc-driver: document the switch selected by `OPAM_SWITCH_PREFIX` (e.g. under
+  `opam exec --switch`) instead of opam's default switch, and load that switch's
+  `findlib.conf` instead of the build switch's (@jonludlam, #XXXX)
 - `odoc compile` and `odoc link` look up a unit that an identifier names by
   that identifier. They look it up by name only if no single file holds it.
   This removes repeated "Ambiguous lookup" warnings (@jonludlam, #1511)
 - `odoc compile` resolves an import only to a unit with the digest the import
   records (@jonludlam, #1502)
+- `odoc link` resolves a module name among the libraries of the unit it was
+  written in, so it no longer picks a same-named module of another library
+  (@jonludlam, #1450, #XXXX)
 - Fix optional arguments rendering as `?arg:???` in modules without an mli on
   OCaml 5.5 (@jonludlam, #1489)
 - Remove requirement for ppx_expect in tests (@jonludlam, #1445)

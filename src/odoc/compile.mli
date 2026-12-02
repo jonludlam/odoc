@@ -25,7 +25,13 @@ type parent_spec = {
   output : Fpath.t;
 }
 
-type parent_id_spec = { parent_id : string; output_dir : string }
+type parent_id_spec = {
+  parent_id : string;
+  output : [ `Dir of string | `File of Fpath.t ];
+      (** With [`Dir], the output path is computed from the directory, the
+          parent id and the input file name. [`File] specifies the output path
+          directly. *)
+}
 
 type cli_spec =
   | CliNoParent of Fpath.t
@@ -59,6 +65,9 @@ val compile :
   cli_spec:cli_spec ->
   warnings_options:Odoc_model.Error.warnings_options ->
   short_title:string option ->
+  libraries:string list ->
+  own_library:(Fs.File.t -> string option) ->
   Fpath.t ->
   (unit, [> msg ]) result
-(** Produces .odoc files out of [.cm{i,t,ti}] or .mld files. *)
+(** Produces .odoc files out of [.cm{i,t,ti}] or .mld files. [libraries] names
+    the libraries that were in scope, and is written into the unit. *)

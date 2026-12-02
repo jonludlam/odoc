@@ -44,10 +44,16 @@ let json ~html_dir ~pkg ?(redirections = Hashtbl.create 0) () =
     ]
 
 let file ~html_dir ~pkg ?(redirections = Hashtbl.create 0) () =
-  let json = json ~html_dir ~pkg ~redirections () in
-  let json = Yojson.Safe.pretty_to_string json in
-  let status_path = Fpath.(html_dir // Odoc_unit.pkg_dir pkg / "status.json") in
-  match Bos.OS.File.write status_path json with
+  let dir = Fpath.(html_dir // Odoc_unit.pkg_dir pkg) in
+  (* A package that renders nothing, as one remapped with [--remap], has no
+     directory yet. *)
+  let result =
+    Result.bind (Bos.OS.Dir.create dir) (fun _ ->
+        let json = json ~html_dir ~pkg ~redirections () in
+        let json = Yojson.Safe.pretty_to_string json in
+        Bos.OS.File.write Fpath.(dir / "status.json") json)
+  in
+  match result with
   | Ok () -> ()
   | Error (`Msg msg) ->
       Logs.err (fun m ->

@@ -24,7 +24,7 @@ weaknesses:
 $ opam install odoc-driver <pkg>
 $ odoc_driver <pkg>
 v}
-  to build the docs. The output will appear in the directory `_html` by default.
+  to build the docs. The output will appear in the directory [_html] by default.
   Full documentation is available in the {{!/odoc-driver/page-index}reference driver package}.
 - {{:https://dune.build/}Dune} is the best way to view docs while
   developing your project. We have a {{!page-dune}page} describing
@@ -574,7 +574,7 @@ This is useful if there are several identifiers [bar] in module [Foo], e.g., a t
 - [odoc]: [ {!module-Foo.type-bar} ] - each element in the path may be prefixed by its type. This is
 useful if there are ambiguous elements in any part of the path, e.g., in this case perhaps there is a
 module type [Foo].
-- [odoc3]: [ {!/library_name/Module} ] - this is a path to them module [M] in library [library_name].
+- [odoc3]: [ {!/library_name/Module} ] - this is a path to the module [Module] in library [library_name].
 This is useful if the module name is ambiguous, e.g., if there are two modules [M] in different libraries.
 You may need to add the library to the per-package config file.
 - [odoc3]: [ {!/package/path/to/page-foo} ] - this is a path to a page [foo] in the package [package].
@@ -592,7 +592,7 @@ The prefixes supported are:
 - [method]
 - [constructor] (and the equivalent deprecated prefix [const]) both for normal
   constructors and polymorphic constructors defined in a type alias. The
-  backtick [`] in polumorphic constructor is optional.
+  backtick [`] in a polymorphic constructor is optional.
 - [extension]
 - [extension-decl] for refering to the declaration point of an extension constructor
 - [field] (and the equivalent deprecated prefix [recfield])
@@ -621,7 +621,12 @@ v}
 This will generate a list of links to these modules. If the module has a synopsis
 (see {{!synopsis}later}), this will be inserted into the list.
 
-{3 Reference Scope}
+The entries may be path references naming the library the module belongs to,
+as in [{!modules: /mylib/A}]. This is useful when several libraries in scope
+provide a module of the same name (for example, a virtual library and its
+implementations) and a plain [{!modules: A}] would be ambiguous.
+
+{3:reference_scope Reference Scope}
 
 [odoc] uses the same scoping as OCaml when resolving references,
 but with one major difference. In a particular
@@ -658,17 +663,94 @@ type u
 
 The above example can be seen rendered in the module {!Odoc_examples.Markup.Scope}.
 
+An element in scope hides a compilation unit of the same name, even an
+element of another kind. In a signature that declares [module type M],
+[{!M}] refers to the module type, even if a compilation unit is called [M].
+Give the kind to refer to the unit: [{!module-M}]. The same holds before a
+dot: unlike OCaml, [odoc] can look inside a module type, as in [{!S.x}], so
+there [{!M.x}] looks in the module type [M], and [{!module-M.x}] looks in the
+unit. If two elements in scope have the same name and different kinds, such
+as an exception [E] and a module [E], [{!E}] is ambiguous, and [odoc] warns;
+write [{!exception-E}] or [{!module-E}].
+
+If a signature declares a name twice, as it may for two values, a reference
+refers to the last one, which is the one the signature exports.
+
+A compilation unit can refer to itself by name: in [foo.mli], [{!Foo.x}]
+refers to [x] in [Foo], even if another library also has a module [Foo].
+
 [odoc] allows modules to be 'opened' for the purposes of resolving references.
-By default, the module [Stdlib] is 'opened', allowing references like [{!List.t}]
-to work. This feature is enabled via the command-line flag [--open]. Currently
-inline [open] statements do {e not} bring other elements into scope.
+By default, the module [Stdlib] is 'opened', allowing references like
+[{!List.t}] to work. The list of opened modules is set by the repeatable
+[--open] flag, whose default is [Stdlib]; passing it replaces that default
+rather than adding to it. Currently inline [open] statements do {e not} bring
+other elements into scope.
+
+[odoc] does not see the compiler's own [-open] flags either. dune compiles each
+module of a wrapped library [lib] with [-open Lib__], so that [b.ml] can refer
+to its sibling [Lib.A] as [A]. A reference [{!A}] in [b.mli] is not resolved
+this way: write [{!Lib.A}]. Likewise, [{!List}] means [Stdlib.List] even if
+the library has its own [List] module.
 
 In order for [odoc] to resolve links to other compilation units or [.mld] pages,
 the referenced
 unit or page must be {e compiled} and available to [odoc]. That is, when performing the
-[odoc link] command, one of the include paths passed via the command-line argument
-[-I] must contain the relevant [.odoc] file. This is normally the responsibility of
-the {{!page-driver}driver}.
+[odoc link] command, the referenced [.odoc] file must be reachable through one of
+the library ([-L]), package ([-P]) or include ([-I]) arguments. The
+{{!page-driver}driver} decides which units to make available, and so what you
+can reference.
+
+{4:in_scope What is in scope}
+
+The reference driver computes this scope {e per package}: every library and
+every page in a package shares the same set of visible units. Other drivers
+should aim for equivalent behaviour. For a package [P], the following are in scope.
+
+You may reference the modules of (and the types, values, etc. within):
+
+{ul
+{- every library in [P] itself;}
+{- the dependencies of those libraries, direct and transitive: the libraries
+   listed in each library's [META] [requires] field, and recursively their
+   dependencies. A dependency that provides no modules of its own, such as
+   [num] (which requires [num.core]) or [threads.posix] (which requires
+   [threads]), forwards to its own [requires];}
+{- the OCaml standard library;}
+{- any library named in the package's {{!section-"config-file"}[odoc-config.sexp]},
+   whether listed there directly or belonging to a package listed there, and
+   its dependencies likewise.}}
+
+You may reference the {e pages} of:
+
+{ul
+{- [P] itself;}
+{- every package that provides one of the in-scope libraries above;}
+{- any package named in [odoc-config.sexp].}}
+
+The transitive dependencies are in scope because [odoc] needs them to link
+the package: each of its modules records the libraries it was compiled
+against, and so does each module it refers to. A dependency is only
+there if its documentation was built: a library of a package that is not
+documented, such as an optional dependency that is not installed, contributes
+nothing. To refer to a package that none of your libraries depends on, name it
+in {{!section-"config-file"}[odoc-config.sexp]}.
+
+Two libraries may have modules of the same name, as [eliom.client] and
+[eliom.server] both have [Eliom_content]. A bare reference such as
+[{!Eliom_content}] is then ambiguous, as [odoc] does not prefer the library the
+comment is written in, and [odoc] warns. Use a path reference to say which one
+you mean:
+
+{[
+(** {!/eliom.client/Eliom_content} and {!/eliom.server/Eliom_content} *)
+]}
+
+A page reference by name, such as [{!page-guide}], refers to a page named
+[guide] in the same directory as the page or module the reference is in, or
+at the top of the current package. If both have one, either may be taken. A
+page in another directory needs a path reference, such as [{!//manual/guide}]
+for the page [manual/guide] of the current package. A page of another
+package always needs a path reference, such as [{!/otherpkg/index}].
 
 {2:tags Tags}
 
@@ -703,8 +785,9 @@ examples below. They are:
 - [@since string] - declares from which version the element has been available
 - [@version string] - declares the version of the element itself
 - [@canonical string] - declares the path to this element's canonical instance.
-It can be applied to modules, module types, and types. See the {{!page-features.canonical}
-Language Features} page for more details
+It can be applied to modules, module types, and types. As in a path reference,
+the path can start with [/library_name/] to give the library of its root module.
+See the {{!page-features.canonical_paths} Language Features} page for more details
 
 The tag's content is read from the rest of the line. It is also uninterpreted,
 i.e., there shouldn't be any [odoc] markup.

@@ -26,7 +26,10 @@ type parent_spec = {
   output : Fpath.t;
 }
 
-type parent_id_spec = { parent_id : string; output_dir : string }
+type parent_id_spec = {
+  parent_id : string;
+  output : [ `Dir of string | `File of Fpath.t ];
+}
 
 type cli_spec =
   | CliNoParent of Fpath.t
@@ -126,19 +129,22 @@ let resolve_imports resolver imports =
     imports
 
 (** Raises warnings and errors. *)
-let resolve_and_substitute ~resolver ~make_root ~hidden ~warnings_tag
+let resolve_and_substitute ~resolver ~make_root ~hidden ~warnings_tag ~libraries
     (parent : Paths.Identifier.ContainerPage.t option) input_file input_type =
   let filename = Fs.File.to_string input_file in
   let unit =
     match input_type with
     | `Cmti ->
-        Odoc_loader.read_cmti ~make_root ~parent ~filename ~warnings_tag
+        Odoc_loader.read_cmti ~make_root ~parent ~filename ~libraries
+          ~warnings_tag
         |> Error.raise_errors_and_warnings
     | `Cmt ->
-        Odoc_loader.read_cmt ~make_root ~parent ~filename ~warnings_tag
+        Odoc_loader.read_cmt ~make_root ~parent ~filename ~libraries
+          ~warnings_tag
         |> Error.raise_errors_and_warnings
     | `Cmi ->
-        Odoc_loader.read_cmi ~make_root ~parent ~filename ~warnings_tag
+        Odoc_loader.read_cmi ~make_root ~parent ~filename ~libraries
+          ~warnings_tag
         |> Error.raise_errors_and_warnings
   in
   let unit = { unit with hidden = hidden || unit.hidden } in
@@ -370,25 +376,31 @@ let resolve_spec ~input resolver cli_spec =
           parents_children = None;
           children = [];
         }
-  | CliParentId { parent_id; output_dir } ->
+  | CliParentId { parent_id; output } ->
       let parent_id = mk_id parent_id in
-      let directory =
-        path_of_id output_dir parent_id
-        |> Fpath.to_string |> Fs.Directory.of_string
+      let output =
+        match output with
+        | `File output -> output
+        | `Dir output_dir ->
+            let directory =
+              path_of_id output_dir parent_id
+              |> Fpath.to_string |> Fs.Directory.of_string
+            in
+            let name =
+              let ext = Fs.File.get_ext input in
+              let name = Fs.File.set_ext ".odoc" input in
+              let name = Fs.File.basename name in
+              if ext = ".mld" then "page-" ^ Fs.File.to_string name
+              else name |> Fpath.to_string |> String.Ascii.uncapitalize
+            in
+            Fs.File.create ~directory ~name
       in
-      let name =
-        let ext = Fs.File.get_ext input in
-        let name = Fs.File.set_ext ".odoc" input in
-        let name = Fs.File.basename name in
-        if ext = ".mld" then "page-" ^ Fs.File.to_string name
-        else name |> Fpath.to_string |> String.Ascii.uncapitalize
-      in
-      let output = Fs.File.create ~directory ~name in
       Ok { parent_id; output; parents_children = None; children = [] }
   | CliNoParent output ->
       Ok { output; parent_id = None; parents_children = None; children = [] }
 
-let compile ~resolver ~hidden ~cli_spec ~warnings_options ~short_title input =
+let compile ~resolver ~hidden ~cli_spec ~warnings_options ~short_title
+    ~libraries ~own_library input =
   resolve_spec ~input resolver cli_spec
   >>= fun { parent_id; output; parents_children; children } ->
   let ext = Fs.File.get_ext input in
@@ -403,14 +415,20 @@ let compile ~resolver ~hidden ~cli_spec ~warnings_options ~short_title input =
     let make_root =
       root_of_compilation_unit ~parent_id ~parents_children ~hidden ~output
     in
+    (* TEMPORARY: see [Odoc_model.Reference.own_library]. *)
+    Odoc_model.Reference.own_library := own_library output;
     let result =
       Error.catch_errors_and_warnings (fun () ->
           resolve_and_substitute ~resolver ~make_root ~hidden
-            ~warnings_tag:warnings_options.warnings_tag parent_id input
-            input_type)
+            ~warnings_tag:warnings_options.warnings_tag ~libraries parent_id
+            input input_type)
     in
     (* Extract warnings to write them into the output file *)
     let _, warnings = Error.unpack_warnings result in
     Error.handle_errors_and_warnings ~warnings_options result >>= fun unit ->
+    (* Remember the libraries the unit was compiled against, so that a later
+       run resolving a path or a reference into this unit can look the names it
+       mentions up among them. *)
+    let unit = { unit with Lang.Compilation_unit.libraries } in
     Odoc_file.save_unit output ~warnings unit;
     Ok ()

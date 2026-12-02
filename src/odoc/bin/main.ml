@@ -47,7 +47,7 @@ let convert_named_root =
   let parse inp =
     match String.cuts inp ~sep:":" with
     | [ s1; s2 ] -> Ok (s1, Fs.Directory.of_string s2)
-    | _ -> Error (`Msg "")
+    | _ -> Error (`Msg "expected NAME:DIR")
   in
   let print ppf (s, t) =
     Format.fprintf ppf "%s:%s" s (Fs.Directory.to_string t)
@@ -95,16 +95,83 @@ module Antichain = struct
       Error (`Msg msg)
 end
 
+(** The libraries named by the [-L] options given to [odoc compile], each once.
+    A name given with two directories would mean two libraries, so it is an
+    error. *)
+let libraries_of_lib_roots lib_roots =
+  let dir d = Antichain.absolute_normalization (Fs.Directory.to_fpath d) in
+  let clash (name, d) =
+    List.find_opt
+      ~f:(fun (name', d') ->
+        String.equal name name' && not (Fpath.equal (dir d) (dir d')))
+      lib_roots
+    |> Option.map (fun (_, d') -> (name, d, d'))
+  in
+  match List.find_map ~f:clash lib_roots with
+  | Some (name, d, d') ->
+      Error
+        (`Msg
+           (Format.sprintf
+              "Library %s is given with -L for different directories: %s and %s"
+              name (Fs.Directory.to_string d)
+              (Fs.Directory.to_string d')))
+  | None ->
+      Ok
+        (List.fold_left
+           ~f:(fun acc (name, _) ->
+             if List.mem name ~set:acc then acc else acc @ [ name ])
+           ~init:[] lib_roots)
+
+(** The root of [l] whose directory contains [o], with its directory. When
+    directories overlap (allowed under [--custom-layout]), pick the deepest
+    matching directory so a nested sublibrary owns files under its directory.
+    Ties keep the first match. *)
+let find_root_of_input l o =
+  let o = Antichain.absolute_normalization o in
+  let depth p = List.length (Fpath.segs p) in
+  List.fold_left
+    ~f:(fun best (root, orig_path) ->
+      let p =
+        orig_path |> Fs.Directory.to_fpath |> Antichain.absolute_normalization
+      in
+      if not (Fpath.is_prefix p o) then best
+      else
+        match best with
+        | Some (_, _, d) when d >= depth p -> best
+        | _ -> Some (root, orig_path, depth p))
+    ~init:None l
+  |> Option.map (fun (root, orig_path, _) -> (root, orig_path))
+
 let docs = "ARGUMENTS"
 
-let odoc_file_directories =
-  let doc =
-    "Where to look for required $(i,.odoc) files. Can be present several times."
-  in
+(* [-I], given its doc. *)
+let odoc_file_directories_with doc =
   Arg.(
     value
     & opt_all (convert_directory ()) []
     & info ~docs ~docv:"DIR" ~doc [ "I" ])
+
+let odoc_file_directories =
+  odoc_file_directories_with
+    "Where to look for required $(i,.odoc) files. Can be present several times."
+
+(* The same, for the commands that also take -L, which does everything -I
+   does and names the library besides. Marked deprecated in the help text
+   rather than with cmdliner's [~deprecated], which warns on every use: that
+   would have to land together with a conversion of the test suite, which
+   passes -I throughout. *)
+let deprecated_odoc_file_directories =
+  odoc_file_directories_with
+    "Where to look for required $(i,.odoc) files. Can be present several \
+     times. Deprecated: use $(b,-L) instead, which searches the directory in \
+     the same way and also names the library."
+
+(* [-L], given its doc. *)
+let lib_roots_with doc =
+  Arg.(
+    value
+    & opt_all convert_named_root []
+    & info ~docs ~docv:"libname:DIR" ~doc [ "L" ])
 
 let hidden =
   let doc =
@@ -223,14 +290,18 @@ end = struct
         in
         Fs.File.(set_ext ".odoc" output)
 
-  let compile hidden directories resolve_fwd_refs dst output_dir package_opt
-      parent_name_opt parent_id_opt open_modules children input warnings_options
-      unique_id short_title =
+  let compile hidden directories lib_roots resolve_fwd_refs dst output_dir
+      package_opt parent_name_opt parent_id_opt open_modules children input
+      warnings_options unique_id short_title =
     let _ =
       match unique_id with
       | Some id -> Odoc_model.Names.set_unique_ident id
       | None -> ()
     in
+    (* A library named with -L is searched like a directory given with -I, and
+       its name is written into the unit. *)
+    let directories = directories @ List.map ~f:snd lib_roots in
+    libraries_of_lib_roots lib_roots >>= fun libraries ->
     let resolver =
       Resolver.create ~important_digests:(not resolve_fwd_refs) ~directories
         ~open_modules ~roots:None
@@ -239,37 +310,55 @@ end = struct
     let output = output_file ~dst ~input in
     let cli_spec =
       let error message = Error (`Cli_error message) in
-      match
-        (parent_name_opt, package_opt, parent_id_opt, children, output_dir)
-      with
-      | Some _, None, None, _, None ->
-          Ok (Compile.CliParent { parent = parent_name_opt; children; output })
-      | None, Some p, None, [], None ->
-          Ok (Compile.CliPackage { package = p; output })
-      | None, None, Some p, [], Some output_dir ->
-          Ok (Compile.CliParentId { parent_id = p; output_dir })
-      | None, None, None, _ :: _, None ->
-          Ok (Compile.CliParent { parent = None; output; children })
-      | None, None, None, [], None -> Ok (Compile.CliNoParent output)
-      | Some _, Some _, _, _, _ ->
+      let no_output_dir =
+        match output_dir with
+        | None -> Ok ()
+        | Some _ -> error "--output-dir can only be passed with --parent-id."
+      in
+      let no_children flag =
+        match children with
+        | [] -> Ok ()
+        | _ :: _ -> error ("--child cannot be passed with " ^ flag ^ ".")
+      in
+      match (parent_name_opt, package_opt, parent_id_opt) with
+      | Some _, Some _, _ ->
           error "Either --package or --parent should be specified, not both."
-      | _, Some _, Some _, _, _ ->
+      | _, Some _, Some _ ->
           error "Either --package or --parent-id should be specified, not both."
-      | Some _, _, Some _, _, _ ->
+      | Some _, _, Some _ ->
           error "Either --parent or --parent-id should be specified, not both."
-      | _, _, None, _, Some _ ->
-          error "--output-dir can only be passed with --parent-id."
-      | None, Some _, _, _ :: _, _ ->
-          error "--child cannot be passed with --package."
-      | None, _, Some _, _ :: _, _ ->
-          error "--child cannot be passed with --parent-id."
-      | _, _, Some _, _, None ->
-          error "--output-dir is required when passing --parent-id."
+      | (Some _ as parent), None, None ->
+          no_output_dir >>= fun () ->
+          Ok (Compile.CliParent { parent; children; output })
+      | None, Some package, None ->
+          no_output_dir >>= fun () ->
+          no_children "--package" >>= fun () ->
+          Ok (Compile.CliPackage { package; output })
+      | None, None, Some parent_id -> (
+          no_children "--parent-id" >>= fun () ->
+          match (dst, output_dir) with
+          | Some _, _ ->
+              Ok (Compile.CliParentId { parent_id; output = `File output })
+          | None, Some output_dir ->
+              Ok (Compile.CliParentId { parent_id; output = `Dir output_dir })
+          | None, None ->
+              error "--output-dir or -o is required when passing --parent-id.")
+      | None, None, None -> (
+          no_output_dir >>= fun () ->
+          match children with
+          | [] -> Ok (Compile.CliNoParent output)
+          | _ :: _ -> Ok (Compile.CliParent { parent = None; output; children })
+          )
     in
     cli_spec >>= fun cli_spec ->
     Fs.Directory.mkdir_p (Fs.File.dirname output);
+    (* TEMPORARY: see [Odoc_model.Reference.own_library]. The library whose
+       directory holds the output. *)
+    let own_library output =
+      Option.map fst (find_root_of_input lib_roots output)
+    in
     Compile.compile ~resolver ~cli_spec ~hidden ~warnings_options ~short_title
-      input
+      ~libraries ~own_library input
 
   let input =
     let doc = "Input $(i,.cmti), $(i,.cmt), $(i,.cmi) or $(i,.mld) file." in
@@ -281,7 +370,10 @@ end = struct
        absent outputs a $(i,BASE.odoc) file in the same directory as the input \
        file where $(i,BASE) is the basename of the input file. For mld files \
        the \"page-\" prefix will be added if not already present in the input \
-       basename."
+       basename. Takes precedence over the output path computed from \
+       $(b,--parent-id) and $(b,--output-dir), and $(b,--output-dir) is then \
+       not required. A page is named after this file: $(b,-o \
+       dir/page-foo.odoc) gives a page $(i,foo)."
     in
     Arg.(value & opt (some string) None & info ~docs ~docv:"PATH" ~doc [ "o" ])
 
@@ -291,6 +383,14 @@ end = struct
       value
       & opt (some string) None
       & info ~docs ~docv:"PATH" ~doc [ "output-dir" ])
+
+  let compile_lib_roots =
+    lib_roots_with
+      "Specifies a library called libname whose $(i,.odoc) files are in \
+       directory DIR. The directory is searched like one given with -I, and \
+       the library's name is written into the unit, so that a later $(b,odoc \
+       link) resolving a path or a reference into this unit knows which \
+       libraries it was compiled against. Prefer this to -I."
 
   let children =
     let doc =
@@ -338,9 +438,10 @@ end = struct
     in
     Term.(
       const handle_error
-      $ (const compile $ hidden $ odoc_file_directories $ resolve_fwd_refs $ dst
-       $ output_dir $ package_opt $ parent_opt $ parent_id_opt $ open_modules
-       $ children $ input $ warnings_options $ unique_id $ short_title))
+      $ (const compile $ hidden $ deprecated_odoc_file_directories
+       $ compile_lib_roots $ resolve_fwd_refs $ dst $ output_dir $ package_opt
+       $ parent_opt $ parent_id_opt $ open_modules $ children $ input
+       $ warnings_options $ unique_id $ short_title))
 
   let info ~docs =
     let man =
@@ -360,15 +461,25 @@ end = struct
 end
 
 module Compile_asset = struct
-  let compile_asset parent_id name output_dir =
-    Odoc_odoc.Asset.compile ~parent_id ~name ~output_dir
+  let compile_asset parent_id name output_dir output_file =
+    Odoc_odoc.Asset.compile ~parent_id ~name ~output_dir ~output_file
 
   let output_dir =
-    let doc = "Output file directory. " in
+    let doc = "Output file directory. Not needed when $(b,-o) is given." in
     Arg.(
-      required
+      value
       & opt (some string) None
       & info ~docs ~docv:"PATH" ~doc [ "output-dir" ])
+
+  let output_file =
+    let doc =
+      "Output file path, which takes precedence over the path computed from \
+       $(b,--parent-id) and $(b,--output-dir). The location of the file is \
+       then independent of the asset's identifier, which $(b,--parent-id) \
+       still sets."
+    in
+    Arg.(
+      value & opt (some string) None & info ~docs ~docv:"PATH.odoc" ~doc [ "o" ])
 
   let cmd =
     let asset_name =
@@ -387,7 +498,7 @@ module Compile_asset = struct
     in
     Term.(
       const handle_error
-      $ (const compile_asset $ parent_id $ asset_name $ output_dir))
+      $ (const compile_asset $ parent_id $ asset_name $ output_dir $ output_file))
 
   let info ~docs =
     let man =
@@ -412,6 +523,17 @@ module Compile_impl = struct
       & opt (some string) None
       & info ~docs ~docv:"PATH" ~doc [ "output-dir" ])
 
+  let dst =
+    let doc =
+      "Output file path. Takes precedence over the output path computed from \
+       $(b,--parent-id) and $(b,--output-dir), and $(b,--output-dir) is then \
+       not required. The file's name must start with $(b,impl-). It should be \
+       $(b,impl-)$(i,NAME)$(b,.odoc), where $(i,NAME) is the module's name \
+       uncapitalised, because $(b,odoc link) finds an implementation only by \
+       that name."
+    in
+    Arg.(value & opt (some string) None & info ~docs ~docv:"PATH" ~doc [ "o" ])
+
   let output_file output_dir parent_id input =
     let name =
       Fs.File.basename input |> Fpath.set_ext "odoc" |> Fs.File.to_string
@@ -424,22 +546,42 @@ module Compile_impl = struct
       ~directory:(Fpath.to_string dir |> Fs.Directory.of_string)
       ~name
 
-  let compile_impl directories output_dir parent_id source_id input
-      warnings_options =
+  let compile_impl directories lib_roots output_dir parent_id source_id input
+      warnings_options dst =
     let input = Fs.File.of_string input in
-    let output_dir =
-      match output_dir with Some x -> Fpath.v x | None -> Fpath.v "."
-    in
-    let output =
-      output_file output_dir
-        (match parent_id with Some x -> Fpath.v x | None -> Fpath.v ".")
-        input
-    in
+    (* As for [odoc compile]: a library named with -L is searched like a
+       directory given with -I, and its name is written into the unit. *)
+    let directories = directories @ List.map ~f:snd lib_roots in
+    libraries_of_lib_roots lib_roots >>= fun libraries ->
+    (match dst with
+    | Some dst ->
+        let dst = Fs.File.of_string dst in
+        (* The file is saved with the prefix, so a name without it would not
+           be written where -o says. *)
+        if
+          String.is_prefix ~affix:prefix
+            (Fs.File.to_string (Fs.File.basename dst))
+        then Ok dst
+        else
+          Error
+            (`Msg
+               "the name of the .odoc file produced from a .cmt must start \
+                with 'impl-'")
+    | None ->
+        let output_dir =
+          match output_dir with Some x -> Fpath.v x | None -> Fpath.v "."
+        in
+        Ok
+          (output_file output_dir
+             (match parent_id with Some x -> Fpath.v x | None -> Fpath.v ".")
+             input))
+    >>= fun output ->
     let resolver =
       Resolver.create ~important_digests:true ~directories ~open_modules:[]
         ~roots:None
     in
-    Source.compile ~resolver ~source_id ~output ~warnings_options input
+    Source.compile ~resolver ~source_id ~output ~warnings_options ~libraries
+      input
 
   let cmd =
     let input =
@@ -460,11 +602,18 @@ module Compile_impl = struct
         & opt (some string) None
         & info [ "parent-id" ] ~doc ~docv:"/path/to/library")
     in
+    let lib_roots =
+      lib_roots_with
+        "Specifies a library called libname whose $(i,.odoc) files are in \
+         directory DIR. As for $(b,odoc compile), the directory is searched \
+         like one given with -I and the library's name is written into the \
+         unit. Prefer this to -I."
+    in
 
     Term.(
       const handle_error
-      $ (const compile_impl $ odoc_file_directories $ output_dir $ parent_id
-       $ source_id $ input $ warnings_options))
+      $ (const compile_impl $ deprecated_odoc_file_directories $ lib_roots
+       $ output_dir $ parent_id $ source_id $ input $ warnings_options $ dst))
 
   let info ~docs =
     let doc =
@@ -666,22 +815,6 @@ end = struct
     | None -> Fs.File.(set_ext ".odocl" input)
 
   (** Find the package/library name the output is part of *)
-  let find_root_of_input l o =
-    let l =
-      List.map
-        ~f:(fun (x, p) ->
-          (x, p, p |> Fs.Directory.to_fpath |> Antichain.absolute_normalization))
-        l
-    in
-    let o = Antichain.absolute_normalization o in
-    match l with
-    | [] -> None
-    | _ ->
-        Odoc_utils.List.find_map
-          (fun (root, orig_path, norm_path) ->
-            if Fpath.is_prefix norm_path o then Some (root, orig_path) else None)
-          l
-
   let current_library_of_input lib_roots input =
     find_root_of_input lib_roots input
 
@@ -769,7 +902,8 @@ end = struct
     let doc =
       "Specifies a directory DIR containing pages that can be referenced by \
        {!/pkgname/pagename}. A pkgname can be specified in the -P command only \
-       once. All the trees specified by this option and -L must be disjoint."
+       once. No two directories given by this option may be nested or shared, \
+       unless $(b,--custom-layout) is given."
     in
     Arg.(
       value
@@ -777,16 +911,17 @@ end = struct
       & info ~docs ~docv:"pkgname:DIR" ~doc [ "P" ])
 
   let lib_roots =
-    let doc =
+    lib_roots_with
       "Specifies a library called libname containing the modules in directory \
        DIR. Modules can be referenced both using the flat module namespace \
-       {!Module} and the absolute reference {!/libname/Module}. All the trees \
-       specified by this option and -P must be disjoint."
-    in
-    Arg.(
-      value
-      & opt_all convert_named_root []
-      & info ~docs ~docv:"libname:DIR" ~doc [ "L" ])
+       {!Module} and the absolute reference {!/libname/Module}. A path in the \
+       input with no digest is looked up among the libraries the unit it was \
+       read from recorded at compile time, so give a $(b,-L) for each of them. \
+       A digest the input imports decides first. No two directories given by \
+       this option may be nested or shared, unless $(b,--custom-layout) is \
+       given. The input's own library, which references starting with $(b,//) \
+       resolve in, is the one with the deepest $(b,-L) directory containing \
+       it."
 
   let current_package =
     let doc =
@@ -1597,9 +1732,10 @@ module Occurrences = struct
     else Ok f
 
   module Count = struct
-    let count directories dst warnings_options include_hidden =
+    let count directories file_list dst warnings_options include_hidden =
       dst_of_string dst >>= fun dst ->
-      Occurrences.count ~dst ~warnings_options directories include_hidden
+      Occurrences.count ~dst ~warnings_options directories file_list
+        include_hidden
 
     let cmd =
       let dst =
@@ -1623,15 +1759,26 @@ module Occurrences = struct
           & pos_all (convert_directory ()) []
           & info ~docs ~docv:"DIR" ~doc [])
       in
+      let inputs_in_file =
+        let doc =
+          "Input text file containing a line-separated list of paths to \
+           $(i,impl-*.odocl) files to count, besides those in the directories. \
+           Can be present several times."
+        in
+        Arg.(
+          value & opt_all convert_fpath []
+          & info ~doc ~docv:"FILE" [ "file-list" ])
+      in
       Term.(
         const handle_error
-        $ (const count $ input $ dst $ warnings_options $ include_hidden))
+        $ (const count $ input $ inputs_in_file $ dst $ warnings_options
+         $ include_hidden))
 
     let info ~docs =
       let doc =
         "Generate a hashtable mapping identifiers to number of occurrences, as \
          computed from the implementations of .odocl files found in the given \
-         directories."
+         directories or listed with $(b,--file-list)."
       in
       Cmd.info "count-occurrences" ~docs ~doc
   end

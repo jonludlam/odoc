@@ -1,0 +1,10 @@
+version = "1.0"
+archive(byte) = "w.cma"
+package "alias" (
+  requires = "pw"
+)
+package "user" (
+  directory = "user"
+  requires = "pw.alias"
+  archive(byte) = "v.cma"
+)

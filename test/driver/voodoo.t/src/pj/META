@@ -1,0 +1,3 @@
+version = "1.0"
+requires = "pf"
+archive(byte) = "j.cma"

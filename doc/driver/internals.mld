@@ -1,0 +1,116 @@
+{0 Internals}
+
+How the reference driver does what {{!/odoc/page-driver}How to drive odoc}
+describes. The two executables, [odoc_driver] and [odoc_driver_voodoo], are
+thin layers over {!Odoc_driver_lib}.
+
+{1 Installed packages and libraries}
+
+{!Odoc_driver_lib.Installed} is built once per run. From findlib it records
+each library's directory, archives, and [META] [requires]; from opam's install
+records it maps each library to the package that installed it. All other
+modules query {!Odoc_driver_lib.Installed} rather than calling findlib or opam
+directly.
+
+A package compiled by an earlier run may not be installed in the current
+switch: in ocaml-docs-ci, a package is linked against outputs of packages
+listed in its [odoc-config.sexp] without installing those packages. After
+compiling a package, the driver therefore writes
+[<odoc-dir>/doc/<pkg>/libraries.sexp] recording each library, its [.odoc]
+directory, and its [requires] ({!Odoc_driver_lib.Manifest}). When a library is
+neither built in the current run nor installed, the driver loads it from this
+manifest.
+
+{!Odoc_driver_lib.Packages} queries opam for the packages needed by the run:
+the requested packages, their dependencies, their doc deps, and the packages
+providing any optional dependencies their libraries were built with. It builds
+a {!Odoc_driver_lib.Packages.t} for each package containing its libraries,
+pages, assets, and [odoc-config.sexp]. Library modules are discovered with
+[odoc classify] and their imports with [odoc compile-deps].
+
+A switch does not need a configured findlib installation: ocaml.org documents
+each package in a switch containing only its dependencies, which may not
+include [ocamlfind]. In that case {!Odoc_driver_lib.Ocamlfind} configures
+findlib manually with the same search path ([OCAMLPATH], the standard library
+directory, and the switch's [lib]). The standard library path comes from
+[CAMLLIB] or [ocamlc -where] (since the driver may have been built in another
+switch), and the target switch and its [findlib.conf] are taken from
+[OPAM_SWITCH_PREFIX].
+
+{1 Units}
+
+{!Odoc_driver_lib.Odoc_units_of} turns each [Packages.t] into an
+{!Odoc_driver_lib.Odoc_unit.pkg}: its units grouped by library (each with its
+identifier, [.odoc] output path, and [-L] list) and the package's reference
+scope. For libraries outside the run, it queries [Installed] for their [.odoc]
+directory, owning package, and dependencies.
+
+Output paths mirror the switch layout: a library's [.odoc] files go under its
+object directory path (e.g. [_odoc/lib/fmt/cli] for [fmt.cli]), and a package's
+pages go under [_odoc/doc/<pkg>]. Consequently, libraries installed in the same
+directory share an [.odoc] directory (as the [compiler-libs.*] libraries do,
+which is why the driver passes [--custom-layout]), and every location can be
+computed from an installed library's name. For packages that are not installed,
+the manifest described above supplies the library metadata.
+
+A library with no modules of its own (e.g. [num], which requires [num.core], or
+[threads.posix]) forwards to its [requires] in both the reference scope and the
+compile order. An unbuilt or undocumented library contributes nothing: for
+example, a [META] file may declare [fmt.cli] even when [cmdliner] was not
+installed.
+
+{1 Building}
+
+{!Odoc_driver_lib.Build} builds each package as a whole. Compilation starts
+once a package's dependencies are ready, and independent packages are built in
+parallel. A package with doc deps or extra packages in its scope (such as those
+listed in [odoc-config.sexp]) is split: it is compiled first, then those extra
+packages are compiled, and finally it is linked; dependent packages can start
+once it is compiled. Other packages become ready once linked and rendered,
+which is stricter than [odoc] requires. Before starting, [Build] checks the
+dependency graph for cycles.
+
+Within a package, ordering follows directly from the call graph. Each library
+is compiled after the package's other libraries among its transitive
+dependencies, and each module after the modules it imports, memoized via
+{!Odoc_driver_lib.Util.memo} so in-flight modules are awaited rather than
+compiled twice. {!Odoc_driver_lib.Compile} executes each step through a
+bounded worker pool.
+
+A module can appear in more than one archive (e.g. [ocamloptcomp.cma] contains
+all of [ocamlmiddleend.cma]). The driver assigns each module to the largest
+library containing it, since that is the one findlib exposes. This only applies
+when there is no [META] file and libraries are named after their archives.
+
+{1 Virtual libraries}
+
+When the virtual library is built in the same run,
+{!Odoc_driver_lib.Packages.remap_virtual} gives each implementation its
+[.cmti]. When an earlier run built it, as on ocaml.org,
+{!Odoc_driver_lib.Compile.compile_lib} looks for a [.cmti] of the same name
+and digest among the implementation's transitive dependencies. The driver
+copies the [.cmti] of every library that ships no archive next to its [.odoc]
+files so that it can be found.
+
+{1 Voodoo mode}
+
+{!Odoc_driver_lib.Voodoo} reads the package that voodoo-prep laid out in
+[prep/universes/<u>/<pkg>/<version>] into a [Packages.t], with the directories
+that hold the package's METAs first on findlib's path. For the compiler these
+are below [lib/ocaml], since findlib has no other copy of its METAs when
+nothing is installed. Everything after that is the same code as for a switch,
+applied to one package. [--blessed] gives identifiers starting
+[p/<pkg>/<version>], and [u/<u>/<pkg>/<version>] otherwise.
+
+The identifiers decide the HTML's paths, and the occurrence table is written
+below them too. The [.odoc] and [.odocl] files are not: they mirror the
+switch below [--odoc-dir], as in the standard build, so a library's
+directory may hold another's, or another package's. The occurrence table is
+therefore counted from a list of the package's own implementations, not from
+its directories.
+
+{1 Reporting}
+
+Warnings are shown at the end of a run, for the packages asked for and not
+their dependencies, using [--warnings-tag]. With [--remap], dependencies are
+compiled but not linked or rendered, and links into them point at ocaml.org.
