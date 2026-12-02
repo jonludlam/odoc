@@ -2,9 +2,10 @@ open Odoc_unit
 
 type indices_style = Voodoo | Normal of { toplevel_content : string option }
 
-(* Everything known about libraries and packages: those being built, and any
-   other that is installed ({!Installed}), and the layout convention (see
-   [Odoc_unit.lib_obj_dir]). Paths are absolute. *)
+(* Everything known about libraries and packages: those being built, any
+   other that is installed ({!Installed}), and, failing that, any that an
+   earlier run compiled and listed in a manifest ({!Manifest}), and the layout
+   convention (see [Odoc_unit.lib_obj_dir]). Paths are absolute. *)
 type known = {
   installed : Installed.t;
   odoc_root : Fpath.t;  (** the odoc directory *)
@@ -14,6 +15,10 @@ type known = {
       (** library -> directory of its [.odoc] files *)
   lib_pkg : string -> string option;  (** library -> package providing it *)
   requires : string -> Util.StringSet.t;  (** direct META requires *)
+  manifest_libs : string -> Util.StringSet.t;
+      (** package -> the libraries its manifest lists *)
+  in_manifest : string -> bool;
+      (** listed in a manifest, so documented, or with no modules *)
 }
 
 let known ~installed ~odoc_dir (pkgs : Packages.t list) =
@@ -44,26 +49,52 @@ let known ~installed ~odoc_dir (pkgs : Packages.t list) =
     | Some (pkg, l) -> f pkg l
     | None -> g lib
   in
+  let manifests =
+    lazy
+      (List.fold_left
+         (fun acc (pkg, (l : Manifest.lib)) ->
+           if Util.StringMap.mem l.name acc then acc
+           else Util.StringMap.add l.name (pkg, l) acc)
+         Util.StringMap.empty
+         (Manifest.read_all ~odoc_dir))
+  in
+  let manifest lib = Util.StringMap.find_opt lib (Lazy.force manifests) in
   let lib_dir =
     own_or
       (fun _ l -> Some Fpath.(odoc_dir // lib_obj_dir l))
       (fun lib ->
-        Option.map
-          (fun (l : Installed.lib) ->
-            Fpath.(
-              odoc_dir
-              // Packages.Lib.rel_dir ~roots:(Installed.roots installed) l.dir))
-          (Installed.find installed lib))
+        match Installed.find installed lib with
+        | Some l ->
+            Some
+              Fpath.(
+                odoc_dir
+                // Packages.Lib.rel_dir ~roots:(Installed.roots installed) l.dir)
+        | None ->
+            Option.map
+              (fun (_, (m : Manifest.lib)) -> Fpath.(odoc_dir // m.dir))
+              (manifest lib))
   in
   let lib_pkg =
     own_or
       (fun (pkg : Packages.t) _ -> Some pkg.name)
-      (Installed.package installed)
+      (fun lib ->
+        match Installed.package installed lib with
+        | Some p -> Some p
+        | None -> Option.map fst (manifest lib))
   in
   let requires =
     own_or
       (fun _ (l : Packages.libty) -> l.lib_deps)
-      (Installed.requires installed)
+      (fun lib ->
+        match (Installed.find installed lib, manifest lib) with
+        | None, Some (_, m) -> Util.StringSet.of_list m.requires
+        | _ -> Installed.requires installed lib)
+  in
+  let manifest_libs p =
+    Util.StringMap.fold
+      (fun name (p', _) acc ->
+        if p' = p then Util.StringSet.add name acc else acc)
+      (Lazy.force manifests) Util.StringSet.empty
   in
   {
     installed;
@@ -73,6 +104,8 @@ let known ~installed ~odoc_dir (pkgs : Packages.t list) =
     lib_dir;
     lib_pkg;
     requires;
+    manifest_libs;
+    in_manifest = (fun lib -> Option.is_some (manifest lib));
   }
 
 (* Where a package's pages are, by convention. *)
@@ -142,7 +175,9 @@ let named_dirs_of known libs =
 let without_modules known lib =
   match Installed.find known.installed lib with
   | None -> false
-  | Some { archives = []; _ } -> true
+  | Some { archives = []; dir; _ } ->
+      (* A META may point a library at a directory that is not installed. *)
+      Bos.OS.Dir.exists dir = Ok true
   | Some { dir; _ } -> (
       match Bos.OS.Dir.contents ~rel:true dir with
       | Ok files -> not (List.exists (Fpath.has_ext ".cmi") files)
@@ -151,14 +186,14 @@ let without_modules known lib =
 let built_or_building ~building name dir =
   Util.StringSet.mem name building || Bos.OS.Dir.exists dir = Ok true
 
-(* The libraries named with [-L] for [libs]: each, with its transitive
-   dependencies, if it is being built in this run, was built before (its
-   directory exists already), or has no modules. Otherwise it stands for the
-   libraries it requires: an alias such as [threads.posix] for an in-run
-   [threads], or a library that is installed but not documented, such as an
-   optional dependency or [findlib.internal], which then contributes nothing.
-   A unit's compile and the links that read it both use this, so the link is
-   given every library the unit recorded (D1, D6 in doc/scope_model.mld). *)
+(* Libraries to pass via [-L] for [libs]: each library and its transitive
+   dependencies, keeping those being built in this run, already built on disk,
+   without modules, or listed in a manifest from an earlier run. Any other
+   library forwards to its dependencies (e.g. an alias like [threads.posix]
+   forwarding to [threads], or an installed but undocumented library like
+   [findlib.internal] contributing nothing). Both compilation and linking use
+   this function so every library recorded at compile time is also passed at
+   link time (D1, D6 in doc/scope_model.mld). *)
 let documented known libs =
   Util.StringSet.fold
     (fun lib acc -> Util.StringSet.union (with_transitive_deps known lib) acc)
@@ -167,7 +202,7 @@ let documented known libs =
          match known.lib_dir l with
          | Some dir ->
              built_or_building ~building:known.building l dir
-             || without_modules known l
+             || without_modules known l || known.in_manifest l
          | None -> false)
 
 (* The reference scope of a package, shared by all its units. [-L] is each of
@@ -183,7 +218,8 @@ let scope_of known (pkg : Packages.t) : scope =
   in
   (* The libraries of a package the config names: those this run builds, or,
      for a package an earlier run built (voodoo mode builds one package per
-     run), those its installed files hold. *)
+     run), those its installed files hold, or its manifest lists when it is
+     not installed. *)
   let libs_of_pkg p =
     let in_run =
       Util.StringSet.filter
@@ -193,7 +229,10 @@ let scope_of known (pkg : Packages.t) : scope =
     if Util.StringSet.mem p known.packages then in_run
     else
       Util.StringSet.union in_run
-        (Util.StringSet.of_list (Installed.libs_of_package known.installed p))
+        (Util.StringSet.union
+           (Util.StringSet.of_list
+              (Installed.libs_of_package known.installed p))
+           (known.manifest_libs p))
   in
   let named =
     List.fold_left
@@ -404,6 +443,48 @@ let landing_pages ctx (pkg : Packages.t) : mld t list =
      else [ Landing_pages.package ~dirs:ctx.dirs ~pkg ])
     @ if has_sources then [ Landing_pages.src ~dirs:ctx.dirs ~pkg ] else []
 
+(* The libraries of a package that a later run, in which it is not installed,
+   may need to name with [-L]: those whose [.odoc] directory this package
+   fills, and those with no modules, such as an alias of one of its libraries
+   or a library like [seq]. A unit records them although some own no [.odoc]
+   file: [compiler-libs.native-toplevel] shares [compiler-libs.toplevel]'s
+   directory. So these are what [documented] keeps once the package is
+   built. A library with modules in a directory nothing fills, such as
+   [findlib.internal], is left out. *)
+let manifest_of known (pkg : Packages.t) (libs : Odoc_unit.lib list) =
+  let norm d = Fpath.(normalize (to_dir_path d)) in
+  let filled =
+    List.filter_map
+      (fun (lib : Packages.libty) ->
+        if
+          lib.modules <> []
+          && List.exists
+               (fun (l : Odoc_unit.lib) -> l.lib_name = lib.lib_name)
+               libs
+        then Option.map norm (known.lib_dir lib.lib_name)
+        else None)
+      pkg.libraries
+    |> Fpath.Set.of_list
+  in
+  Util.StringSet.of_list
+    (List.map (fun (l : Packages.libty) -> l.lib_name) pkg.libraries
+    @ Installed.libs_of_package known.installed pkg.name)
+  |> Util.StringSet.elements
+  |> List.filter_map (fun name ->
+         match known.lib_dir name with
+         | Some dir
+           when Fpath.Set.mem (norm dir) filled || without_modules known name ->
+             Option.map
+               (fun dir ->
+                 {
+                   Manifest.name;
+                   dir;
+                   requires = Util.StringSet.elements (known.requires name);
+                 })
+               (Fpath.rem_prefix known.odoc_root dir)
+         | _ -> None)
+  |> Manifest.v ~odoc_dir:known.odoc_root ~pkg:pkg.name
+
 let of_package ctx libs (pkg : Packages.t) : Odoc_unit.pkg =
   (* A library another package also claims is built by the one [libs_of]
      kept, and only by it. *)
@@ -436,6 +517,7 @@ let of_package ctx libs (pkg : Packages.t) : Odoc_unit.pkg =
         |> List.filter (( <> ) pkg.name)
         |> List.sort_uniq String.compare;
       doc_deps = pkg.doc_deps;
+      manifest = Some (manifest_of ctx.known pkg libs);
     }
   in
   (* The index, sidebar and search database serve the package's rendered
@@ -465,6 +547,7 @@ let toplevel known (pkgs : Packages.t list) (page : mld t) : Odoc_unit.pkg =
     pages = [ (page :> page) ];
     deps = [];
     doc_deps = [];
+    manifest = None;
   }
 
 let packages ~installed ~dirs ~remap ~selected ~indices_style

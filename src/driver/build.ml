@@ -44,7 +44,8 @@ let compile_libs (pkg : Odoc_unit.pkg) =
 
 let compile_package (pkg : Odoc_unit.pkg) =
   compile_libs pkg;
-  Compile.compile_pages pkg
+  Compile.compile_pages pkg;
+  Option.iter Manifest.write pkg.manifest
 
 let link_and_generate ?remap_file ~html_dir ~generate_json ~warnings_tags
     (pkg : Odoc_unit.pkg) =

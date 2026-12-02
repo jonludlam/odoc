@@ -1,0 +1,6 @@
+version = "1.0"
+archive(byte) = "h.cma"
+package "extra" (
+  directory = "../ph-extra"
+  requires = "ph"
+)

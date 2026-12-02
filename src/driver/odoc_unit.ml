@@ -82,6 +82,7 @@ type pkg = {
   pages : page list;
   deps : string list;
   doc_deps : string list;
+  manifest : Manifest.t option;
 }
 
 let is_hidden (u : any) =

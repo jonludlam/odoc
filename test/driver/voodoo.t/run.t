@@ -308,3 +308,102 @@ is.
   $ l=prep/universes/u/pw/1.0/lib/pw; mkdir -p $l/user && cp src/pw/META src/pw/w.* $l/ && cp src/pw/user/v.* $l/user/ && rm $l/*.cmo $l/user/*.cmo
   $ mkdir -p prep/universes/u/pw/1.0/doc/pw/odoc-pages && cp src/pw/index.mld prep/universes/u/pw/1.0/doc/pw/odoc-pages/
   $ odoc_driver_voodoo --odoc-dir _odoc pw
+
+Case 15. ocaml-docs-ci links a package in a switch without the packages its
+[odoc-config.sexp] names: they are compiled in other runs, and only their
+output is there. [pk] is compiled, and is in neither the prepared nor the
+installed files of [pn]'s run. [pn] has only a page, which refers to
+[{!K.k}], and its config names [pk]. So [pk]'s library should be in [pn]'s
+scope, and the reference should resolve, with no warning.
+
+A warning that [K] is not found, or no link to [K], would be wrong.
+
+  $ (cd src/pk && ocamlc -bin-annot -c k.mli k.ml && ocamlc -a -o k.cma k.cmo)
+  $ mkdir -p prep/universes/u/pk/1.0/lib/pk && cp src/pk/META src/pk/k.* prep/universes/u/pk/1.0/lib/pk/ && rm prep/universes/u/pk/1.0/lib/pk/k.cmo
+  $ odoc_driver_voodoo --odoc-dir _odoc pk
+
+Compiling [pk] wrote a manifest of its libraries next to its pages, which is
+how [pn]'s run should find [pk]'s library, its directory and what it requires:
+
+  $ cat _odoc/doc/pk/libraries.sexp
+  (libraries (pk (dir lib/pk/) (requires stdlib)))
+  $ mkdir -p prep/universes/u/pn/1.0/doc/pn/odoc-pages
+  $ printf '{0 pn}\n\nSee {!K.k}.\n' > prep/universes/u/pn/1.0/doc/pn/odoc-pages/index.mld
+  $ printf '(packages pk)\n' > prep/universes/u/pn/1.0/doc/pn/odoc-config.sexp
+  $ odoc_driver_voodoo --odoc-dir _odoc --html-dir _html pn
+  $ grep -o 'href="[^"]*K[^"]*"' _html/u/u/pn/1.0/doc/index.html
+  href="../../../pk/1.0/doc/pk/K/index.html#val-k"
+
+Case 16. A later run may link against a package that is not installed, from
+its manifest alone, as in case 15. Its units may have recorded libraries that
+have no [.odoc] directory: an alias such as [pw.alias], which [V] recorded,
+or a library with no modules, such as [pz]. [py]'s module [Y] was compiled
+against [pz], which was installed then. [pr] has only a page, which refers to
+[{!V.x}] and [{!Y.y}], and its config names [pw] and [py]. Neither they nor
+[pz] are installed for [pr]'s run. Both references should resolve, and the
+link should give no warning that a library is missing.
+
+A warning that [pw.alias] or [pz] is not given with [-L] would be wrong.
+
+  $ mkdir -p prep/universes/u/pz/1.0/lib/pz inst2/lib/pz && cp src/pz/META prep/universes/u/pz/1.0/lib/pz/ && cp src/pz/META inst2/lib/pz/
+  $ OCAMLPATH=$OCAMLPATH:$PWD/inst2/lib odoc_driver_voodoo --odoc-dir _odoc pz
+  $ (cd src/py && ocamlc -bin-annot -c y.mli y.ml && ocamlc -a -o y.cma y.cmo)
+  $ l=prep/universes/u/py/1.0/lib/py; mkdir -p $l && cp src/py/META src/py/y.* $l/ && rm $l/y.cmo
+  $ OCAMLPATH=$OCAMLPATH:$PWD/inst2/lib odoc_driver_voodoo --odoc-dir _odoc py
+  $ odoc_print _odoc/lib/py/y.odoc | jq -c .libraries
+  ["py","pz","stdlib"]
+
+[pw]'s and [pz]'s manifests should list [pw.alias] and [pz], although
+neither has a [.odoc] directory:
+
+  $ cat _odoc/doc/pw/libraries.sexp _odoc/doc/pz/libraries.sexp
+  (libraries (pw (dir lib/pw/) (requires stdlib))
+   (pw.alias (dir lib/pw/) (requires pw stdlib))
+   (pw.user (dir lib/pw/user/) (requires pw.alias stdlib)))
+  (libraries (pz (dir lib/pz/) (requires stdlib)))
+  $ mkdir -p prep/universes/u/pr/1.0/doc/pr/odoc-pages
+  $ printf '{0 pr}\n\nSee {!V.x} and {!Y.y}.\n' > prep/universes/u/pr/1.0/doc/pr/odoc-pages/index.mld
+  $ printf '(packages pw py)\n' > prep/universes/u/pr/1.0/doc/pr/odoc-config.sexp
+  $ odoc_driver_voodoo --odoc-dir _odoc pr
+
+Case 17. A library may share a directory with a documented one but own no
+module of its own, as [pi.native] shares [pi]'s in case 8, and
+[compiler-libs.native-toplevel] shares [compiler-libs.toplevel]'s. A unit
+compiled against it records it, since its directory has [.odoc] files. [pl]
+requires [pi.native], and was compiled with [pi] installed. [po] has only a
+page, which refers to [{!L.l}], and its config names [pl]. Neither [pl] nor
+[pi] is installed for [po]'s run. [pi]'s manifest should list [pi.native],
+and [po]'s link should give no warning that a library is missing.
+
+No [pi.native] in the manifest, or a warning that it is not given with
+[-L], would be wrong.
+
+  $ odoc_driver_voodoo --odoc-dir _odoc17 pi
+  $ cat _odoc17/doc/pi/libraries.sexp
+  (libraries (pi (dir lib/pi/) (requires stdlib))
+   (pi.native (dir lib/pi/) (requires stdlib)))
+  $ (cd src/pl && ocamlc -bin-annot -I ../pi -c l.mli l.ml && ocamlc -a -o l.cma l.cmo)
+  $ l=prep/universes/u/pl/1.0/lib/pl; mkdir -p $l && cp src/pl/META src/pl/l.* $l/ && rm $l/l.cmo
+  $ mkdir -p _odoc17/lib/ocaml
+  $ i=inst/_build/install/default/lib/pi; mkdir -p $i && cp src/pi/META src/pi/i.cm* src/pi/i.mli $i/
+  $ odoc_driver_voodoo --odoc-dir _odoc17 pl
+  $ odoc_print _odoc17/lib/pl/l.odoc | jq -c .libraries
+  ["pi.native","pl","stdlib"]
+  $ rm -r inst/_build/install/default/lib/pi
+  $ mkdir -p prep/universes/u/po/1.0/doc/po/odoc-pages
+  $ printf '{0 po}\n\nSee {!L.l}.\n' > prep/universes/u/po/1.0/doc/po/odoc-pages/index.mld
+  $ printf '(packages pl)\n' > prep/universes/u/po/1.0/doc/po/odoc-config.sexp
+  $ odoc_driver_voodoo --odoc-dir _odoc17 po
+
+Case 18. A META may declare a library in a directory that is not installed,
+as [ph]'s [ph.extra] points at [../ph-extra]. Nothing can be documented
+there, and a later run should not take [ph.extra] to be [ph]'s: another
+package may provide it. So [ph]'s manifest should list [ph] alone.
+
+[ph.extra] in the manifest would be wrong.
+
+  $ (cd src/ph && ocamlc -bin-annot -c h.mli h.ml && ocamlc -a -o h.cma h.cmo)
+  $ l=prep/universes/u/ph/1.0/lib/ph; mkdir -p $l && cp src/ph/META src/ph/h.* $l/ && rm $l/h.cmo
+  $ odoc_driver_voodoo --odoc-dir _odoc ph
+  $ cat _odoc/doc/ph/libraries.sexp
+  (libraries (ph (dir lib/ph/) (requires stdlib)))

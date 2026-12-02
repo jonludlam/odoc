@@ -12,6 +12,15 @@ records it maps each library to the package that installed it. All other
 modules query {!Odoc_driver_lib.Installed} rather than calling findlib or opam
 directly.
 
+A package compiled by an earlier run may not be installed in the current
+switch: in ocaml-docs-ci, a package is linked against outputs of packages
+listed in its [odoc-config.sexp] without installing those packages. After
+compiling a package, the driver therefore writes
+[<odoc-dir>/doc/<pkg>/libraries.sexp] recording each library, its [.odoc]
+directory, and its [requires] ({!Odoc_driver_lib.Manifest}). When a library is
+neither built in the current run nor installed, the driver loads it from this
+manifest.
+
 {!Odoc_driver_lib.Packages} queries opam for the packages needed by the run:
 the requested packages, their dependencies, their doc deps, and the packages
 providing any optional dependencies their libraries were built with. It builds
@@ -41,8 +50,8 @@ object directory path (e.g. [_odoc/lib/fmt/cli] for [fmt.cli]), and a package's
 pages go under [_odoc/doc/<pkg>]. Consequently, libraries installed in the same
 directory share an [.odoc] directory (as the [compiler-libs.*] libraries do,
 which is why the driver passes [--custom-layout]), and every location can be
-computed from a library name so a run finds outputs from earlier runs without
-separate metadata.
+computed from an installed library's name. For packages that are not installed,
+the manifest described above supplies the library metadata.
 
 A library with no modules of its own (e.g. [num], which requires [num.core], or
 [threads.posix]) forwards to its [requires] in both the reference scope and the

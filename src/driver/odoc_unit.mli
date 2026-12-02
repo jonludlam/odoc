@@ -128,6 +128,9 @@ type pkg = {
   doc_deps : string list;
       (** The packages its documentation needs beyond its dependencies
           ({!Packages.t.doc_deps}). *)
+  manifest : Manifest.t option;
+      (** Its libraries, written once it is compiled, for a later run in which
+          it is not installed. [None] for the top-level index. *)
 }
 (** A package, the unit of compilation and linking. *)
 
@@ -154,8 +157,9 @@ val index_inputs : pkg -> Fpath.t list
     directory in the switch therefore share one here, just as one [-I] reached
     them all for the compiler. A package's pages are written below [doc/<pkg>].
     Every location is a function of a name, so a run finds what earlier runs
-    built with no record of them. The same paths hold below the odocl directory.
-*)
+    built from the name of an installed library, or, for a package that is not
+    installed, from its {!Manifest}. The same paths hold below the odocl
+    directory. *)
 
 val pkg_dir : Packages.t -> Fpath.t
 (** The identifier of the package's top-level page, and the root of its HTML. *)
